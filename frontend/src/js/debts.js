@@ -172,7 +172,7 @@ function renderDebtsTable(tab, filter = '', isAppend = false) {
               </div>
             </div>
             <div class="acc-actions">
-              ${tab === 'active' && window.hasPermission('edit') ? `<button class="btn btn-success btn-sm" onclick='openDebtPayModal(${JSON.stringify(trans)})'>💵 ${t("To'lash")}</button>` : ''}
+              ${tab === 'active' && window.hasPermission('edit') ? `<button class="btn btn-success btn-sm" onclick="openDebtPayModal(${trans.id})">💵 ${t("To'lash")}</button>` : ''}
             </div>
           </div>
         </div>`;
@@ -199,13 +199,25 @@ function renderDebtsTable(tab, filter = '', isAppend = false) {
   }
 }
 
-window.openDebtPayModal = function (trans) {
+function findDebtTransaction(transId) {
+  const id = Number(transId);
+  return allDebtsSource.find(tr => tr.id === id) || null;
+}
+
+const roundMoney = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+window.openDebtPayModal = function (transId) {
+  const trans = findDebtTransaction(transId);
+  if (!trans) {
+    showToast(t("Xatolik"), "error");
+    return;
+  }
   openModal(`
     <div class="modal-header">
       <h3>${t("Qarzni to'lash")}</h3>
       <button class="modal-close" onclick="closeModal()">✕</button>
     </div>
-    <form onsubmit="payDebt(event, ${trans.id}, ${trans.total}, ${trans.cash}, ${trans.card}, ${trans.click}, ${trans.debt}, ${trans.clientId ? trans.clientId : 'null'})" class="modal-wide" style="min-width: 400px;">
+    <form onsubmit="payDebt(event, ${trans.id})" class="modal-wide" style="min-width: 400px;">
       <div style="background: var(--bg-glass); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
          <div style="display:flex; justify-content:space-between; margin-bottom:10px;">
             <span style="opacity:0.7;">${t("Mijoz")}:</span>
@@ -271,14 +283,26 @@ window.calcRemainingDebt = function (totalDebt) {
   }
 }
 
-window.payDebt = async function (e, transId, origTotal, origCash, origCard, origClick, origDebt, clientId) {
+window.payDebt = async function (e, transId) {
   e.preventDefault();
 
+  const trans = findDebtTransaction(transId);
+  if (!trans) {
+    showToast(t("Xatolik"), "error");
+    return;
+  }
+
+  const origDebt = roundMoney(trans.debt);
   const payCash = parseFloat(document.getElementById('pay-cash').value) || 0;
   const payCard = parseFloat(document.getElementById('pay-card').value) || 0;
   const payClick = parseFloat(document.getElementById('pay-click').value) || 0;
 
-  const totalPay = payCash + payCard + payClick;
+  if (payCash < 0 || payCard < 0 || payClick < 0) {
+    showToast(t("To'lov summasini kiriting"), "warning");
+    return;
+  }
+
+  const totalPay = roundMoney(payCash + payCard + payClick);
   if (totalPay > origDebt) {
     showToast(t("To'lov summasi qarzdan ko'p bo'lishi mumkin emas!"), "error");
     return;
@@ -289,27 +313,34 @@ window.payDebt = async function (e, transId, origTotal, origCash, origCard, orig
     return;
   }
 
-  const newCash = origCash + payCash;
-  const newCard = origCard + payCard;
-  const newClick = origClick + payClick;
-  const newDebt = origDebt - totalPay;
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
+
+  // Backend UpdateSale overwrites every field, so send the existing
+  // discount / due date / description / client data unchanged.
+  const payload = {
+    total: trans.total,
+    cash: roundMoney(trans.cash + payCash),
+    card: roundMoney(trans.card + payCard),
+    click: roundMoney(trans.click + payClick),
+    debt: Math.max(0, roundMoney(origDebt - totalPay)),
+    discount: trans.discount || 0,
+    clientId: trans.clientId ?? null,
+    clientNumber: trans.clientNumber || '',
+    description: trans.description || '',
+    debtLimitDate: trans.debtLimitDate || null,
+  };
 
   try {
     showToast(t("Saqlanmoqda..."), 'info');
-    await api.put(`/transactions/${transId}`, {
-      total: origTotal,
-      cash: newCash,
-      card: newCard,
-      click: newClick,
-      debt: newDebt,
-      clientId: clientId
-    });
+    await api.put(`/transactions/${trans.id}`, payload);
 
     showToast(t("Qarz muvaffaqiyatli to'landi!"), "success");
     closeModal();
     renderDebts(); // Refresh lists
   } catch (err) {
     showToast(err.message, "error");
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
